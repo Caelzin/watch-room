@@ -7,9 +7,10 @@ const youtube='https://www.youtube.com/watch?v=old';
 const boosty='https://boosty.to/test/posts/new';
 const origin='https://watch.example.com';
 const id='a'.repeat(32);
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture(fresh=false){
   const client='b'.repeat(32),tab={id:1,url:youtube};
-  let stored=fresh?undefined:{server:origin,client,nick:'Tester',rooms:[{id,name:'Friends',server:origin}],active:id,tab:1};
+  let stored=fresh?undefined:{server:origin,client,nick:'Tester',rooms:[{id,name:'Friends',server:origin}],active:id,tab:1,attachedUrl:youtube};
   let server={id,name:'Friends',version:1,video:{url:youtube,position:0,paused:true,rate:1,at:0,player:'0'},now:0,count:1,members:[]};
   let messageListener,updateListener,removeListener,replaceListener,poll;const nav=[],requests=[],badges=[];
   const chrome={storage:{local:{get:async()=>({config:structuredClone(stored)}),set:async({config})=>{stored=structuredClone(config);}}},runtime:{onMessage:{addListener:fn=>messageListener=fn}},tabs:{get:async()=>({...tab}),update:async(id,{url})=>{tab.url=url;nav.push(url);updateListener(id,{url});},sendMessage:async()=>{},onUpdated:{addListener:fn=>updateListener=fn},onRemoved:{addListener:fn=>removeListener=fn},onReplaced:{addListener:fn=>replaceListener=fn}},action:{setBadgeText:async()=>{},setBadgeBackgroundColor:async v=>{badges.push(v);},setTitle:async()=>{}}};
@@ -38,17 +39,24 @@ test('publishing a new tab does not redirect it to the old video',async()=>{
   const f=fixture();f.tab.url=boosty;const result=await f.send({type:'share',tab:1,url:boosty});assert.equal(result.ok,true);assert.equal(f.server().video.url,boosty);assert.deepEqual(f.nav,[]);
 });
 test('playback action works after service worker restart',async()=>{
-  const f=fixture();const result=await f.send({type:'playback',playback:{player:'0',position:43,paused:false,rate:1}},{tab:f.tab});assert.equal(result.ok,true);assert.equal(f.server().video.position,43);assert.equal(f.server().video.paused,false);
+  const f=fixture();const result=await f.send({type:'playback',room:id,url:youtube,playback:{player:'0',position:43,paused:false,rate:1}},{tab:f.tab,frameId:0});assert.equal(result.ok,true);assert.equal(f.server().video.position,43);assert.equal(f.server().video.paused,false);
 });
 test('opening stable invitation automatically joins and follows room video',async()=>{
-  const f=fixture();f.change(`${origin}/room/${id}`);await f.send({type:'status'});assert.equal(f.tab.url,youtube);assert.equal(f.server().video.url,youtube);
+  const f=fixture();f.change(`${origin}/room/${id}`);await settle();assert.equal(f.tab.url,youtube);assert.equal(f.server().video.url,youtube);
 });
 test('tab replacement and document recovery do not leave the room',async()=>{
-  const f=fixture();await f.send({type:'tick',key:'doc'},{tab:f.tab,frameId:0});await f.send({type:'status'});
-  f.remove();let result=await f.send({type:'status'});assert.equal(result.config.active,id);assert.equal(result.config.tab,null);
+  const f=fixture();await f.send({type:'tick',key:'doc'},{tab:f.tab,frameId:0});await settle();
+  f.remove();await settle();let result=await f.send({type:'status'});assert.equal(result.config.active,id);assert.equal(result.config.tab,null);
   f.tab.id=4;result=await f.send({type:'tick',key:'doc'},{tab:f.tab,frameId:0});assert.equal(result.active,true);result=await f.send({type:'status'});assert.equal(result.config.tab,4);
-  f.replace(5,4);f.tab.id=5;result=await f.send({type:'status'});assert.equal(result.config.tab,5);assert.equal(result.config.active,id);
-  await f.send({type:'player-ready'},{tab:f.tab});assert.equal(f.badges.at(-1).color,'#16a34a');
+  f.replace(5,4);f.tab.id=5;await settle();result=await f.send({type:'status'});assert.equal(result.config.tab,5);assert.equal(result.config.active,id);
+  await f.send({type:'player-ready',room:id,url:youtube},{tab:f.tab,frameId:0});assert.equal(f.badges.at(-1).color,'#16a34a');
+});
+test('genuine navigation on an established tab changes the room video',async()=>{
+  const f=fixture();f.change(boosty);await settle();assert.equal(f.server().video.url,boosty);
+});
+test('leaving retains saved room; forgetting removes only local membership',async()=>{
+  const f=fixture();let result=await f.send({type:'leave'});assert.equal(result.config.active,null);assert.equal(result.config.rooms.length,1);
+  await f.send({type:'join',id,tab:1,url:youtube});result=await f.send({type:'forget'});assert.equal(result.config.active,null);assert.equal(result.config.rooms.length,0);assert.equal(f.server().id,id);
 });
 test('rename changes saved room while retaining stable identifier',async()=>{
   const f=fixture();const result=await f.send({type:'rename',name:'New name'});assert.equal(result.ok,true);assert.equal(result.config.rooms[0].name,'New name');assert.equal(result.config.active,id);

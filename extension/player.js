@@ -1,5 +1,5 @@
 (() => {
-  let applyingUntil=0,selected=null,active=false,announced=false,lastReady=0,lastNotice='',notice,timer;
+  let applyingUntil=0,selected=null,active=false,bound=false,announced=false,lastReady=0,lastNotice='',notice,timer,mediaUrl='',roomId='',metaSignature='',mediaSince=0,lastInput=0;
   const videos=()=>Array.from(document.querySelectorAll('video'));
   function framePath(){
     const path=[];let frame=window;
@@ -9,13 +9,42 @@
   const key=video=>`${framePath()}:${videos().indexOf(video)}`;
   const playerFor=id=>videos().find(video=>key(video)===id);
   const ad=()=>!!document.querySelector('.html5-video-player.ad-showing');
-  function send(video,event){
-    if(!active||ad()||Date.now()<applyingUntil||!Number.isFinite(video.currentTime))return;
-    chrome.runtime.sendMessage({type:'playback',playback:{player:key(video),position:video.currentTime,paused:video.paused,rate:video.playbackRate,event}}).catch(()=>{});
+  const cleanTitle=()=>String(document.title||'').replace(/^(?:🟢|⚪|🔴) /u,'');
+  function markTab(color){
+    if(window!==window.top)return;
+    const mark={green:'🟢 ',gray:'⚪ ',red:'🔴 '}[color]||'';
+    const title=mark+cleanTitle();if(document.title!==title)document.title=title;
+  }
+  function localPlayer(hint){
+    const exact=playerFor(hint);if(exact?.readyState>0)return exact;
+    if(selected?.isConnected&&selected.readyState>0)return selected;
+    const score=video=>{const box=video.getBoundingClientRect?.();return (box?.width||video.videoWidth||0)*(box?.height||video.videoHeight||0);};
+    return videos().filter(video=>video.readyState>0).sort((a,b)=>score(b)-score(a))[0];
+  }
+  function metadata(message){
+    if(window!==window.top||message.video.title&&message.video.thumbnail)return;
+    const url=new URL(message.video.url);
+    const meta=name=>document.querySelector(`meta[property="${name}"]`)?.content||'';
+    const watch=document.querySelector('ytd-watch-flexy');
+    const heading=document.querySelector('ytd-watch-metadata h1')?.textContent?.trim();
+    const matchingWatch=!watch||watch.getAttribute('video-id')===url.searchParams.get('v');
+    const canonical=document.querySelector('link[rel="canonical"]')?.href;
+    let matchingPage=true;
+    if(canonical){try{const page=new URL(canonical);matchingPage=page.pathname===url.pathname&&(url.hostname!=='www.youtube.com'||page.searchParams.get('v')===url.searchParams.get('v'));}catch{matchingPage=false;}}
+    const committed=matchingPage&&Date.now()-mediaSince>1000;
+    const title=(matchingWatch&&committed?(heading||meta('og:title')||cleanTitle()):'').replace(/\s*-\s*YouTube$/i,'').trim();
+    const thumbnail=url.hostname==='www.youtube.com'?`https://i.ytimg.com/vi/${encodeURIComponent(url.searchParams.get('v'))}/hqdefault.jpg`:meta('og:image')||videos().find(video=>video.poster)?.poster||'';
+    const data={room:roomId,url:mediaUrl,title:title&&!/^(YouTube|Boosty)$/i.test(title)?title:'',thumbnail:url.hostname==='www.youtube.com'||committed?thumbnail:''};
+    const signature=JSON.stringify([message.video.url,data]);if(signature===metaSignature)return;metaSignature=signature;
+    if(data.title||data.thumbnail)chrome.runtime.sendMessage({type:'metadata',...data}).then(result=>{if(!result?.ok)metaSignature='';}).catch(()=>{metaSignature='';});
+  }
+  function send(video,event,interacted=false){
+    if(!active||ad()||Date.now()<applyingUntil||!Number.isFinite(video.currentTime))return false;
+    chrome.runtime.sendMessage({type:'playback',room:roomId,url:mediaUrl,interacted,playback:{player:key(video),position:video.currentTime,paused:video.paused,rate:video.playbackRate,event}}).then(result=>{if(event==='init'&&!result?.ok)announced=false;}).catch(()=>{if(event==='init')announced=false;});return true;
   }
   function ready(){
     if(Date.now()-lastReady<2000)return;lastReady=Date.now();
-    chrome.runtime.sendMessage({type:'player-ready'}).catch(()=>{});
+    chrome.runtime.sendMessage({type:'player-ready',room:roomId,url:mediaUrl}).catch(()=>{});
   }
   function showAction(message){
     const action=message.action;if(window!==window.top||!action||message.now-action.at>4000)return;
@@ -29,40 +58,52 @@
   }
   for(const event of ['play','pause','seeked','ratechange'])document.addEventListener(event,e=>{
     if(!(e.target instanceof HTMLVideoElement)||Date.now()<applyingUntil||ad())return;
-    if(event==='play'||!selected||!selected.isConnected)selected=e.target;
-    if(selected===e.target)send(e.target,event);
+    const interacted=Date.now()-lastInput<2000;
+    if(!bound&&!interacted)return;
+    if((interacted&&event==='play')||!selected||!selected.isConnected)selected=e.target;
+    if(selected===e.target)send(e.target,event,interacted);
   },true);
-  for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{applyingUntil=0;},true);
+  for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{applyingUntil=0;lastInput=Date.now();},true);
   chrome.runtime.onMessage.addListener(message=>{
-    if(message.type==='detach'){active=false;selected=null;announced=false;notice?.remove();return;}
-    if(message.type!=='apply')return;
-    active=true;showAction(message);
-    if(ad())return;
-    if(!message.video.player){
-      const available=videos().find(video=>video.readyState>0);if(available)ready();
-      const playing=videos().find(video=>!video.paused&&video.readyState>0);
-      const initial=playing||available;
-      if(message.source&&initial&&!announced){selected=initial;announced=true;send(initial,'init');}
-      return;
+    if(message.type==='detach'){active=false;bound=false;selected=null;announced=false;notice?.remove();markTab(null);return;}
+    if(message.type==='unselect'){bound=false;return;}
+    if(message.type!=='probe'&&message.type!=='apply')return;
+    if(mediaUrl!==message.video.url||roomId!==message.room){mediaUrl=message.video.url;roomId=message.room;mediaSince=Date.now();announced=false;bound=false;selected=null;metaSignature='';}
+    if(message.type==='probe'){
+      active=true;showAction(message);metadata(message);
+      if(ad())return;
+      const video=localPlayer(message.video.player);if(!video)return;
+      const box=video.getBoundingClientRect?.();const score=(box?.width||video.videoWidth||0)*(box?.height||video.videoHeight||0);
+      chrome.runtime.sendMessage({type:'candidate',room:roomId,url:mediaUrl,player:key(video),score}).catch(()=>{});return;
     }
-    announced=false;
-    const video=playerFor(message.video.player);if(!video)return;
-    ready();selected=video;
+    active=true;bound=true;showAction(message);
+    if(ad())return;
+    const video=localPlayer(message.localPlayer||message.video.player);if(!video)return;
+    selected=video;
+    if(!message.video.player){
+      if(message.source){if(!announced)announced=send(video,'init');ready();return;}
+      // If the original publisher disappeared, recover the player binding without changing the room's timing.
+      if(!announced&&!message.source&&message.now-message.video.at>=3000){
+        announced=true;chrome.runtime.sendMessage({type:'playback',room:roomId,url:mediaUrl,playback:{player:key(video),position:message.video.position,paused:message.video.paused,rate:message.video.rate,event:'init'}}).then(result=>{if(!result?.ok)announced=false;}).catch(()=>{announced=false;});
+      }
+    }
+    else announced=false;
     const target=Math.max(0,message.position),drift=Math.abs(video.currentTime-target),threshold=message.video.paused?0.25:1.0;
-    if(drift<=threshold&&video.paused===message.video.paused&&video.playbackRate===message.video.rate)return;
+    if(drift<=threshold&&video.paused===message.video.paused&&video.playbackRate===message.video.rate){ready();return;}
     applyingUntil=Date.now()+500;
     if(drift>threshold&&video.readyState>0)video.currentTime=Math.min(target,Number.isFinite(video.duration)?video.duration:target);
     if(video.playbackRate!==message.video.rate)video.playbackRate=message.video.rate;
     if(message.video.paused&&!video.paused)video.pause();
-    if(!message.video.paused&&video.paused)video.play().catch(()=>{});
+    if(!message.video.paused&&video.paused)video.play().then(ready).catch(()=>{});
+    else ready();
   });
   if(window===window.top){
     let pending=false,documentKey=crypto.randomUUID();
     try{documentKey=sessionStorage.getItem('watch-room-tab')||documentKey;sessionStorage.setItem('watch-room-tab',documentKey);}catch{}
     async function heartbeat(){
       if(pending)return;pending=true;
-      try{const response=await chrome.runtime.sendMessage({type:'tick',key:documentKey});active=!!response?.active;}
-      catch{active=false;}finally{pending=false;}
+      try{const response=await chrome.runtime.sendMessage({type:'tick',key:documentKey});active=!!response?.active;markTab(active?(response.connection||'gray'):null);}
+      catch{if(active)markTab('red');}finally{pending=false;}
     }
     heartbeat();setInterval(heartbeat,900);
     for(const event of ['pageshow','focus','visibilitychange'])window.addEventListener(event,heartbeat);

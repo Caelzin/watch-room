@@ -96,18 +96,31 @@ export const server = http.createServer(async (req, res) => {
       const canonical = playbackUrl(input.url);
       if (!client || !validId.test(client)) return send(res, 400, {error:'Invalid client'});
       if (input.action === 'leave') return send(res, 200, snapshot());
+      if (input.action === 'metadata') {
+        if(!canonical||room.video?.url!==canonical)return send(res,200,snapshot());
+        let changed=false;
+        if(!room.video.title&&typeof input.title==='string'&&input.title.trim()){room.video.title=input.title.trim().slice(0,300);changed=true;}
+        if(!room.video.thumbnail&&typeof input.thumbnail==='string'){
+          try{const img=new URL(input.thumbnail);if(img.protocol==='https:'&&!img.username&&!img.password&&img.href.length<3000){room.video.thumbnail=img.href;changed=true;}}catch{}
+        }
+        if(changed)save(room);
+        return send(res,200,snapshot());
+      }
       if (input.version !== room.version) return send(res, 409, snapshot());
       let action;
       if (input.action === 'navigate') {
         if (!canonical) return send(res, 400, {error:'Invalid video'});
+        if (room.video?.url === canonical) return send(res,200,snapshot());
         room.video = {url:canonical, player:null, position:0, paused:true, rate:1, at:now};
         action = 'navigate';
       } else if (input.action === 'rename' && typeof input.name === 'string' && input.name.trim()) {
         room.name = input.name.trim().slice(0,80);
       } else if (input.action === 'playback' && canonical && room.video?.url === canonical && Number.isFinite(input.position) && input.position >= 0 && typeof input.paused === 'boolean' && Number.isFinite(input.rate) && input.rate >= 0.25 && input.rate <= 4 && typeof input.player === 'string') {
-        if(input.event==='init'&&(room.video.player||room.lastAction?.client!==client))return send(res,200,snapshot());
+        if(input.event==='init'&&(room.video.player||(room.lastAction?.client!==client&&now-room.video.at<3000)))return send(res,200,snapshot());
         if(input.event!=='init')action = ['play','pause','seeked','ratechange'].includes(input.event) ? input.event : (room.video.paused !== input.paused ? (input.paused ? 'pause' : 'play') : 'seeked');
-        room.video = {url:canonical, player:input.player.slice(0,400), position:input.position, paused:input.paused, rate:input.rate, at:now};
+        const fallback=input.event==='init'&&room.lastAction?.client!==client;
+        const preserved=room.video.position+(room.video.paused?0:Math.max(0,now-room.video.at)/1000*room.video.rate);
+        room.video = {...room.video,url:canonical,player:input.player.slice(0,400),position:fallback?preserved:input.position,paused:fallback?room.video.paused:input.paused,rate:fallback?room.video.rate:input.rate,at:now};
       } else return send(res, 400, {error:'Invalid playback'});
       room.version++;
       if (action) room.lastAction = {version:room.version,client,nick:room.members.find(member=>member.id===client)?.nick || 'Участник',type:action,at:now};
