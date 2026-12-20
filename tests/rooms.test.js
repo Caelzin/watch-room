@@ -1,0 +1,33 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+const clientA='a'.repeat(32), clientB='b'.repeat(32);
+const url='http://127.0.0.1:18217';
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function api(path, body){const res=await fetch(url+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:res.status,...await res.json()};}
+async function start(dir){const child=spawn(process.execPath,['server/index.js'],{env:{...process.env,PORT:'18217',WATCH_ROOM_DATA:dir},stdio:'inherit'});for(let i=0;i<50;i++){try{if((await api('/health')).ok)return child;}catch{}await delay(100);}child.kill();throw Error('Server unavailable');}
+async function stop(child){if(child.exitCode!==null)return;await new Promise(resolve=>{child.once('exit',resolve);child.kill();});}
+test('persistent room, three peers, synchronized play/pause and cross-site changes',async()=>{
+  await mkdir('server/data',{recursive:true});const dir=await mkdtemp(join(process.cwd(),'server','data','test-'));let child;
+  try {
+    child=await start(dir);
+    const room=await api('/api/rooms',{name:'Friends'});assert.equal(room.status,201);
+    const path=`/api/rooms/${room.id}`;
+    const a=path+`?client=${clientA}`,b=path+`?client=${clientB}`,c=path+`?client=${'c'.repeat(32)}`;
+    let state=await api(a,{version:0,action:'navigate',url:'https://www.youtube.com/watch?v=abc'});
+    assert.equal(state.video.url,'https://www.youtube.com/watch?v=abc');
+    state=await api(a,{version:state.version,action:'playback',url:state.video.url,player:'youtube:0',position:30,paused:false,rate:1});
+    await delay(50);let other=await api(b);assert.equal(other.video.position,30);assert.equal(other.video.paused,false);assert.equal(other.count,2);assert.ok(other.now>=other.video.at);
+    assert.equal((await api(c)).count,3);
+    state=await api(b,{version:other.version,action:'playback',url:other.video.url,player:'youtube:0',position:40,paused:true,rate:1});
+    assert.equal((await api(a)).video.paused,true);
+    assert.equal((await api(c,{version:0,action:'navigate',url:'https://boosty.to/test/posts/demo'})).status,409);
+    state=await api(c,{version:state.version,action:'navigate',url:'https://boosty.to/test/posts/demo'});
+    assert.equal((await api(a)).video.url,'https://boosty.to/test/posts/demo');
+    state=await api(c,{version:state.version,action:'navigate',url:'https://www.youtube.com/watch?v=next'});
+    assert.equal((await api(b)).video.url,'https://www.youtube.com/watch?v=next');
+    await stop(child);child=await start(dir);other=await api(b);assert.equal(other.id,room.id);assert.equal(other.video.url,state.video.url);assert.equal(other.name,'Friends');
+  } finally {if(child)await stop(child);await rm(dir,{recursive:true,force:true});}
+});
