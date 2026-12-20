@@ -6,6 +6,7 @@ let chosenFrame=null;
 const ready=chrome.storage.local.get(['config']).then(({config:saved})=>{
   config=saved||{server:null,client:crypto.randomUUID().replaceAll('-',''),rooms:[],active:null,tab:null};
   config.nick ||= '';
+  if(config.tab!=null&&!config.binding)config.binding=crypto.randomUUID();
   config.rooms=config.rooms.map(room=>({...room,server:room.server||config.server}));
   if(config.tab) attachedAt=Date.now();
   return persist();
@@ -45,7 +46,7 @@ function connection(){return disconnected?'red':config.tab==null?'gray':Date.now
 function resetPlayer(){candidates.clear();chosenFrame=null;attachedAt=Date.now();playerSeenAt=0;}
 async function attach(tab){
   if(config.tab!==tab){badge(config.tab);if(config.tab!=null)chrome.tabs.sendMessage(config.tab,{type:'detach'}).catch(()=>{});config.tab=tab;config.documentKey=null;}
-  config.recovery=null;config.attachedUrl=null;config.remoteTargets=[];resetPlayer();await persist();
+  config.binding=crypto.randomUUID();config.recovery=null;config.attachedUrl=null;config.remoteTargets=[];resetPlayer();await persist();
 }
 async function lostTab(){
   if(config.tab==null)return;
@@ -73,7 +74,7 @@ async function apply(){
     badge(tab.id);return;
   }
   if(config.attachedUrl!==state.video.url){config.attachedUrl=state.video.url;resetPlayer();await persist();}
-  const message={room:config.active,video:state.video,position:state.video.position+(state.video.paused?0:Math.max(0,state.now-state.video.at)/1000*state.video.rate),action:state.lastAction,source:state.lastAction?.client===config.client,now:state.now};
+  const message={room:config.active,binding:config.binding,video:state.video,position:state.video.position+(state.video.paused?0:Math.max(0,state.now-state.video.at)/1000*state.video.rate),action:state.lastAction,source:state.lastAction?.client===config.client,now:state.now};
   // Discover the actual local player; the other browser's iframe index is only a hint.
   chrome.tabs.sendMessage(tab.id,{type:'probe',...message}).catch(()=>{});
   const available=[...candidates.values()].filter(candidate=>candidate.url===state.video.url&&Date.now()-candidate.at<4000).sort((a,b)=>b.score-a.score);
@@ -162,7 +163,10 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
         case 'rename':if(!config.active)throw Error('Выберите комнату');await refresh({action:'rename',name:message.name});return status();
         case 'share':{
           if(!config.active||!canonical(message.url))throw Error('Укажите видео YouTube или публикацию Boosty');
-          await attach(message.tab);await refresh({action:'navigate',url:canonical(message.url)});return status();
+          const url=canonical(message.url);
+          await refresh({action:'navigate',url},false);
+          if(state?.video?.url!==url)throw Error('Видео комнаты изменилось. Повторите выбор');
+          await attach(message.tab);await apply();return status();
         }
         case 'follow':{
           if(!config.active)throw Error('Выберите комнату');
@@ -176,18 +180,18 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
           poll();return{active:true,connection:connection()};
         }
         case 'candidate':{
-          if(tab?.id===config.tab&&message.room===config.active&&message.url===state?.video?.url&&canonical(tab.url)===state?.video?.url&&typeof message.player==='string')candidates.set(sender.frameId??0,{frame:sender.frameId??0,player:message.player,score:message.score||0,url:state.video.url,at:Date.now()});
+          if(tab?.id===config.tab&&message.binding===config.binding&&message.room===config.active&&message.url===state?.video?.url&&canonical(tab.url)===state?.video?.url&&typeof message.player==='string')candidates.set(sender.frameId??0,{frame:sender.frameId??0,player:message.player,score:message.score||0,url:state.video.url,at:Date.now()});
           return{};
         }
         case 'metadata':{
-          if(tab?.id===config.tab&&sender.frameId===0&&message.room===config.active&&message.url===state?.video?.url&&canonical(tab.url)===state?.video?.url&&((message.title&&!state.video.title)||(message.thumbnail&&!state.video.thumbnail)))await refresh({action:'metadata',url:state.video.url,title:message.title,thumbnail:message.thumbnail},false);
+          if(tab?.id===config.tab&&sender.frameId===0&&message.binding===config.binding&&message.room===config.active&&message.url===state?.video?.url&&canonical(tab.url)===state?.video?.url&&((message.title&&!state.video.title)||(message.thumbnail&&!state.video.thumbnail)))await refresh({action:'metadata',url:state.video.url,title:message.title,thumbnail:message.thumbnail},false);
           return{};
         }
-        case 'player-ready':if(tab?.id===config.tab&&message.room===config.active&&message.url===state?.video?.url&&canonical(tab.url)===state?.video?.url&&(chosenFrame===null||sender.frameId===chosenFrame)){playerSeenAt=Date.now();if(!disconnected)badge(tab.id,'green');}return{};
+        case 'player-ready':if(tab?.id===config.tab&&message.binding===config.binding&&message.room===config.active&&message.url===state?.video?.url&&canonical(tab.url)===state?.video?.url&&(chosenFrame===null||sender.frameId===chosenFrame)){playerSeenAt=Date.now();if(!disconnected)badge(tab.id,'green');}return{};
         case 'playback':{
           if(tab?.id!==config.tab||!config.active||!canonical(tab.url))return{};
           if(!state)await refresh(null,false);if(canonical(tab.url)!==state.video?.url)return{};
-          if(message.room!==config.active||message.url!==state.video.url)return{};
+          if(message.binding!==config.binding||message.room!==config.active||message.url!==state.video.url)return{ignored:true};
           if(chosenFrame!==null&&sender.frameId!==chosenFrame&&!message.interacted)return{};
           if(message.interacted&&sender.frameId!==chosenFrame){if(chosenFrame!==null)chrome.tabs.sendMessage(tab.id,{type:'unselect'},{frameId:chosenFrame}).catch(()=>{});chosenFrame=sender.frameId??0;}
           await refresh({action:'playback',url:state.video.url,...message.playback});return{};
