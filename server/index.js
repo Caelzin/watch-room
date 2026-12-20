@@ -33,11 +33,12 @@ function playbackUrl(value) {
   } catch {}
   return null;
 }
-function active(room, client, now) {
+function active(room, client, nick, now, leaving=false) {
   let peers = clients.get(room.id);
   if (!peers) clients.set(room.id, peers = new Map());
   const last = Math.max(0, ...peers.values());
-  for (const [id, seen] of peers) if (now - seen > 12000) peers.delete(id);
+  for (const [id, seen] of peers) if (now - seen > 45000) peers.delete(id);
+  if (leaving) peers.delete(client);
   if (!peers.size && room.video && !room.video.paused) {
     const until = Math.max(room.video.at, Math.min(now, last || room.video.at));
     room.video.position += (until - room.video.at) / 1000 * room.video.rate;
@@ -46,8 +47,17 @@ function active(room, client, now) {
     room.version++;
     save(room);
   }
-  if (client && validId.test(client)) peers.set(client, now);
-  return peers.size;
+  room.members ||= [];
+  if (!leaving && client && validId.test(client)) {
+    peers.set(client, now);
+    const member = room.members.find(item => item.id === client);
+    if (!member || (nick && member.nick !== nick)) {
+      if (member) member.nick = nick;
+      else room.members.push({id:client,nick:nick || 'Участник'});
+      save(room);
+    }
+  }
+  return peers;
 }
 async function body(req) {
   let result = '';
@@ -79,19 +89,31 @@ export const server = http.createServer(async (req, res) => {
     }
     const input = req.method === 'POST' ? await body(req) : {};
     const client = url.searchParams.get('client');
-    const count = active(room, client, now);
+    const nick = url.searchParams.get('nick') || '';
+    const peers = active(room, client, nick, now, input.action === 'leave');
+    const snapshot = () => ({...room,members:room.members.map(member=>({...member,online:peers.has(member.id)})),count:peers.size,now});
     if (req.method === 'POST') {
       const canonical = playbackUrl(input.url);
-      if (!canonical || !client || !validId.test(client)) return send(res, 400, {error:'Invalid video or client'});
-      if (input.version !== room.version) return send(res, 409, {...room,count,now});
+      if (!client || !validId.test(client)) return send(res, 400, {error:'Invalid client'});
+      if (input.action === 'leave') return send(res, 200, snapshot());
+      if (input.version !== room.version) return send(res, 409, snapshot());
+      let action;
       if (input.action === 'navigate') {
+        if (!canonical) return send(res, 400, {error:'Invalid video'});
         room.video = {url:canonical, player:null, position:0, paused:true, rate:1, at:now};
-      } else if (input.action === 'playback' && room.video?.url === canonical && Number.isFinite(input.position) && input.position >= 0 && typeof input.paused === 'boolean' && Number.isFinite(input.rate) && input.rate >= 0.25 && input.rate <= 4 && typeof input.player === 'string') {
+        action = 'navigate';
+      } else if (input.action === 'rename' && typeof input.name === 'string' && input.name.trim()) {
+        room.name = input.name.trim().slice(0,80);
+      } else if (input.action === 'playback' && canonical && room.video?.url === canonical && Number.isFinite(input.position) && input.position >= 0 && typeof input.paused === 'boolean' && Number.isFinite(input.rate) && input.rate >= 0.25 && input.rate <= 4 && typeof input.player === 'string') {
+        if(input.event==='init'&&(room.video.player||room.lastAction?.client!==client))return send(res,200,snapshot());
+        if(input.event!=='init')action = ['play','pause','seeked','ratechange'].includes(input.event) ? input.event : (room.video.paused !== input.paused ? (input.paused ? 'pause' : 'play') : 'seeked');
         room.video = {url:canonical, player:input.player.slice(0,400), position:input.position, paused:input.paused, rate:input.rate, at:now};
       } else return send(res, 400, {error:'Invalid playback'});
-      room.version++; save(room);
+      room.version++;
+      if (action) room.lastAction = {version:room.version,client,nick:room.members.find(member=>member.id===client)?.nick || 'Участник',type:action,at:now};
+      save(room);
     } else if (req.method !== 'GET') return send(res, 405, {error:'Method not allowed'});
-    return send(res, 200, {...room,count,now});
+    return send(res, 200, snapshot());
   } catch (error) { console.error(error.message); return send(res, 500, {error:'Server error'}); }
 });
 server.listen(Number(process.env.PORT || 18216), process.env.HOST || '127.0.0.1');
