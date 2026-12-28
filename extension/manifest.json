@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Watch Room",
   "version": "0.4.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAutpVDa01bmKqLVQckvhc+Yw7XP/bb3P09DHQGBUwMmaxLEBmpPmLS8jcCsa9j4KQzMFKQCW7X/1ZsSacLetwiOBkxfFxafNszwQfDoKqzVV3337ewmGOxYHMc78g8s5xAzGuG6EWh4kprOpwJ05QiOqfJE/TBo/rchROrqVqn7N2Q+dPQPY3fqo5ZXnIiLR7h5YYG+twxhRQWh8XHTZMEAVZnezARhpTyRUzAQlRzcyCoRzxtYYRQAaLuFz75S4n9sAYPfjIqz6acdNCfKu8eReymHDCIICiFHOpyG4Ra6nEVFzoxrkdHS1/oVfmsDZ57ON4gMuxzSgyTdvQ2eC1sQIDAQAB",
   "description": "Постоянные комнаты совместного просмотра YouTube и Boosty",
   "permissions": [
     "identity",

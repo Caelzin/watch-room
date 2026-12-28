@@ -1,16 +1,26 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {generateKeyPairSync,sign} from 'node:crypto';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createAccounts} from '../server/accounts.js';
+
+const extensionId='nkhdhdmodakbfomkdkjjaeolhgbnlbha';
+
+test('manifest key retains the published extension ID',()=>{
+  const {key}=JSON.parse(readFileSync(new URL('../extension/manifest.json',import.meta.url),'utf8'));
+  const digest=createHash('sha256').update(Buffer.from(key,'base64')).digest('hex');
+  const id=digest.slice(0,32).replace(/./g,digit=>'abcdefghijklmnop'[parseInt(digit,16)]);
+  assert.equal(id,extensionId);
+});
 
 test('endls callback, replay rejection, persistent cross-device rooms and logout',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'watch-account-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const issuer='https://issuer.example',id='a'.repeat(32);
-  const env={WATCH_ROOM_OIDC_ISSUER:issuer,WATCH_ROOM_OIDC_CLIENT_ID:'watch',WATCH_ROOM_OIDC_CLIENT_SECRET:'fixture',WATCH_ROOM_EXTENSION_IDS:id};
+  const flow='c'.repeat(32);
+  const env={WATCH_ROOM_OIDC_ISSUER:issuer,WATCH_ROOM_OIDC_CLIENT_ID:'watch',WATCH_ROOM_OIDC_CLIENT_SECRET:'fixture',WATCH_ROOM_EXTENSION_IDS:extensionId};
   const {login,sync}=createAccounts(dir,env);
   const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
   const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -31,12 +41,12 @@ test('endls callback, replay rejection, persistent cross-device rooms and logout
     return res;
   }
   async function authorize(subject){
-    const start=await visit('/sso/login?extension='+id);
+    const start=await visit('/sso/login?extension='+extensionId);
     assert.equal(start.status,302);
     assert.equal(start.headers.Location,issuer+'/sign-in/?app=watch-room');
     const cookie=start.headers['Set-Cookie'].split(';')[0];
     const hint=subject==='one'?'&account=brok':'';
-    const picked=await visit('/sso/login?flow='+id+hint,cookie);
+    const picked=await visit('/sso/login?flow='+flow+hint,cookie);
     const params=new URL(picked.headers.Location).searchParams;
     assert.equal(params.get('login_hint'),hint?'brok':null);
     assert.equal(params.get('prompt'),hint?null:'login');
@@ -46,15 +56,17 @@ test('endls callback, replay rejection, persistent cross-device rooms and logout
     const result=await visit(callback,cookie);
     assert.equal(result.status,302);
     assert.equal((await visit(callback,cookie)).status,400);
-    assert.equal(result.headers.Location,issuer+'/sign-in/?app=watch-room#flow='+id+'&account=brok');
+    assert.equal(result.headers.Location,issuer+'/sign-in/?app=watch-room#flow='+flow+'&account=brok');
     assert.equal((await visit('/sso/finish')).status,400);
     const finish=await visit('/sso/finish',cookie);
     assert.equal((await visit('/sso/finish',cookie)).status,400);
-    return 'Bearer '+new URL(finish.headers.Location).hash.slice(1);
+    const redirect=new URL(finish.headers.Location);
+    assert.equal(redirect.origin,'https://'+extensionId+'.chromiumapp.org');
+    return 'Bearer '+redirect.hash.slice(1);
   }
-  const start=await visit('/sso/login?extension='+id);
+  const start=await visit('/sso/login?extension='+extensionId);
   const cookie=start.headers['Set-Cookie'].split(';')[0];
-  const pick=await visit('/sso/login?flow='+id+'&account=another',cookie);
+  const pick=await visit('/sso/login?flow='+flow+'&account=another',cookie);
   async function complete(response){
     const params=new URL(response.headers.Location).searchParams;
     nonce=params.get('nonce');sub='one';
