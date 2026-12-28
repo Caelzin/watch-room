@@ -1,3 +1,4 @@
+import { createAccounts } from './accounts.js';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
@@ -5,6 +6,7 @@ import { join } from 'node:path';
 
 const data = process.env.WATCH_ROOM_DATA || new URL('./data/', import.meta.url).pathname.replace(/^\/(\w:)/, '$1');
 mkdirSync(data, { recursive: true });
+const accounts=createAccounts(data);
 const rooms = new Map();
 const validId = /^[a-f0-9]{32}$/;
 const clients = new Map();
@@ -33,7 +35,7 @@ function playbackUrl(value) {
   } catch {}
   return null;
 }
-function active(room, client, nick, now, leaving=false) {
+function active(room, client, nick, now, guest, leaving=false) {
   let peers = clients.get(room.id);
   if (!peers) clients.set(room.id, peers = new Map());
   const last = Math.max(0, ...peers.values());
@@ -51,9 +53,9 @@ function active(room, client, nick, now, leaving=false) {
   if (!leaving && client && validId.test(client)) {
     peers.set(client, now);
     const member = room.members.find(item => item.id === client);
-    if (!member || (nick && member.nick !== nick)) {
-      if (member) member.nick = nick;
-      else room.members.push({id:client,nick:nick || 'Участник'});
+    if (!member || member.nick !== nick || member.guest !== guest) {
+      if (member) Object.assign(member,{nick,guest});
+      else room.members.push({id:client,nick,guest});
       save(room);
     }
   }
@@ -72,6 +74,11 @@ export const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const now = Date.now();
     if (req.method === 'OPTIONS') return send(res, 200, {});
+    if (['/sso/login','/sso/callback','/sso/finish'].includes(url.pathname)) return accounts.login(url,req,res);
+    if (url.pathname === '/api/account' && req.method === 'POST') {
+      const [status,result]=accounts.sync(req.headers.authorization,await body(req));
+      return send(res,status,result);
+    }
     if (url.pathname === '/health') return send(res, 200, {ok:true});
     if (url.pathname === '/api/rooms' && req.method === 'POST') {
       const input = await body(req);
@@ -89,8 +96,10 @@ export const server = http.createServer(async (req, res) => {
     }
     const input = req.method === 'POST' ? await body(req) : {};
     const client = url.searchParams.get('client');
-    const nick = url.searchParams.get('nick') || '';
-    const peers = active(room, client, nick, now, input.action === 'leave');
+    const login = accounts.identity(req.headers.authorization);
+    if (req.headers.authorization && !login) return send(res,401,{error:'Сеанс истёк'});
+    const nick = login || url.searchParams.get('nick')?.trim() || 'Участник';
+    const peers = active(room, client, nick, now, !login, input.action === 'leave');
     const snapshot = () => ({...room,members:room.members.map(member=>({...member,online:peers.has(member.id)})),count:peers.size,now});
     if (req.method === 'POST') {
       const canonical = playbackUrl(input.url);
@@ -123,7 +132,7 @@ export const server = http.createServer(async (req, res) => {
         room.video = {...room.video,url:canonical,player:input.player.slice(0,400),position:fallback?preserved:input.position,paused:fallback?room.video.paused:input.paused,rate:fallback?room.video.rate:input.rate,at:now};
       } else return send(res, 400, {error:'Invalid playback'});
       room.version++;
-      if (action) room.lastAction = {version:room.version,client,nick:room.members.find(member=>member.id===client)?.nick || 'Участник',type:action,at:now};
+      if (action) room.lastAction = {version:room.version,client,nick,guest:!login,type:action,at:now};
       save(room);
     } else if (req.method !== 'GET') return send(res, 405, {error:'Method not allowed'});
     return send(res, 200, snapshot());

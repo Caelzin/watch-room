@@ -1,4 +1,7 @@
 (() => {
+  const version=chrome.runtime.getManifest?.().version||'current';
+  if(globalThis.__watchRoomPlayerVersion===version)return;
+  globalThis.__watchRoomPlayerVersion=version;
   let applyingUntil=0,selected=null,active=false,bound=false,lastInit=0,lastReady=0,lastNotice='',notice,timer,mediaUrl='',roomId='',binding='',metaSignature='',mediaSince=0,lastInput=0;
   const videos=()=>Array.from(document.querySelectorAll('video'));
   function framePath(){
@@ -52,7 +55,7 @@
     const labels={play:'запустил видео',pause:'поставил на паузу',seeked:'перемотал видео',ratechange:'изменил скорость',navigate:'выбрал видео'};
     if(!labels[action.type])return;
     notice?.remove();clearTimeout(timer);
-    notice=document.createElement('div');notice.textContent=`${action.nick} — ${labels[action.type]}`;
+    notice=document.createElement('div');notice.textContent=`${action.nick}${action.guest?' (гость)':''} — ${labels[action.type]}`;
     Object.assign(notice.style,{position:'fixed',top:'18px',left:'50%',transform:'translateX(-50%)',zIndex:'2147483647',padding:'10px 18px',borderRadius:'12px',background:'rgba(0,0,0,.76)',color:'#fff',font:'600 15px/1.4 system-ui,sans-serif',maxWidth:'85vw',overflowWrap:'anywhere',textAlign:'center',pointerEvents:'none',boxShadow:'0 2px 8px #0004'});
     (document.fullscreenElement||document.documentElement).append(notice);timer=setTimeout(()=>notice?.remove(),2200);
   }
@@ -64,41 +67,50 @@
     if(selected===e.target)send(e.target,event,interacted);
   },true);
   for(const event of ['pointerdown','keydown'])document.addEventListener(event,()=>{applyingUntil=0;lastInput=Date.now();},true);
-  chrome.runtime.onMessage.addListener(message=>{
+  chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(message.type==='detach'){active=false;bound=false;selected=null;lastInit=0;binding='';notice?.remove();markTab(null);return;}
     if(message.type==='unselect'){bound=false;return;}
     if(message.type!=='probe'&&message.type!=='apply')return;
+    const respond=(phase,synced=false,candidate)=>reply?.({binding:message.binding,phase,synced,candidate});
     if(mediaUrl!==message.video.url||roomId!==message.room||binding!==message.binding){mediaUrl=message.video.url;roomId=message.room;binding=message.binding;mediaSince=Date.now();lastInit=0;lastReady=0;applyingUntil=0;bound=false;selected=null;metaSignature='';}
     if(message.type==='probe'){
-      active=true;showAction(message);metadata(message);
-      if(ad())return;
-      const video=localPlayer(message.video.player);if(!video)return;
+      if(message.skipTop&&window===window.top)return;
+      active=true;markTab(message.connection||'gray');showAction(message);metadata(message);
+      if(ad()){respond('ad');return;}
+      const video=localPlayer(message.video.player);if(!video){respond(videos().length?'waiting-video':'no-video');return;}
       const box=video.getBoundingClientRect?.();const score=(box?.width||video.videoWidth||0)*(box?.height||video.videoHeight||0);
-      chrome.runtime.sendMessage({type:'candidate',room:roomId,binding,url:mediaUrl,player:key(video),score}).catch(()=>{});return;
+      const candidate={player:key(video),score};
+      if(!message.direct)chrome.runtime.sendMessage({type:'candidate',room:roomId,binding,url:mediaUrl,...candidate}).catch(()=>{});
+      respond('player-found',false,candidate);return;
     }
     active=true;bound=true;showAction(message);
-    if(ad())return;
-    const video=localPlayer(message.localPlayer||message.video.player);if(!video)return;
+    if(ad()){respond('ad');return;}
+    const video=localPlayer(message.localPlayer||message.video.player);if(!video){respond('waiting-video');return;}
     selected=video;
     if(!message.video.player){
-      if(message.source){if(Date.now()-lastInit>=2000&&send(video,'init'))lastInit=Date.now();return;}
+      if(message.source){if(Date.now()-lastInit>=2000&&send(video,'init'))lastInit=Date.now();respond('initializing');return;}
       // If the original publisher disappeared, recover the player binding without changing the room's timing.
       if(Date.now()-lastInit>=2000&&!message.source&&message.now-message.video.at>=3000){
         lastInit=Date.now();chrome.runtime.sendMessage({type:'playback',room:roomId,binding,url:mediaUrl,playback:{player:key(video),position:message.video.position,paused:message.video.paused,rate:message.video.rate,event:'init'}}).then(result=>{if(!result?.ok||result?.ignored)lastInit=0;}).catch(()=>{lastInit=0;});
       }
     }
     else lastInit=0;
+    const confirmed=!!message.video.player;
+    const acknowledge=()=>{if(confirmed){ready();markTab('green');respond('synced',true);}else respond('initializing');};
     const target=Math.max(0,message.position),drift=Math.abs(video.currentTime-target),threshold=message.video.paused?0.25:1.0;
-    if(drift<=threshold&&video.paused===message.video.paused&&video.playbackRate===message.video.rate){ready();return;}
+    if(drift<=threshold&&video.paused===message.video.paused&&video.playbackRate===message.video.rate){acknowledge();return;}
     applyingUntil=Date.now()+500;
-    if(drift>threshold&&video.readyState>0)video.currentTime=Math.min(target,Number.isFinite(video.duration)?video.duration:target);
-    if(video.playbackRate!==message.video.rate)video.playbackRate=message.video.rate;
-    if(message.video.paused&&!video.paused)video.pause();
-    if(!message.video.paused&&video.paused){
-      const currentBinding=binding,currentRoom=roomId,currentUrl=mediaUrl;
-      video.play().then(()=>{if(bound&&selected===video&&binding===currentBinding&&roomId===currentRoom&&mediaUrl===currentUrl&&!video.paused)ready();}).catch(()=>{});
-    }
-    else ready();
+    try{
+      if(drift>threshold&&video.readyState>0)video.currentTime=Math.min(target,Number.isFinite(video.duration)?video.duration:target);
+      if(video.playbackRate!==message.video.rate)video.playbackRate=message.video.rate;
+      if(message.video.paused&&!video.paused)video.pause();
+      if(!message.video.paused&&video.paused){
+        const currentBinding=binding,currentRoom=roomId,currentUrl=mediaUrl;
+        video.play().then(()=>{if(bound&&selected===video&&binding===currentBinding&&roomId===currentRoom&&mediaUrl===currentUrl&&!video.paused)acknowledge();else respond('stale');}).catch(()=>respond('autoplay-blocked'));
+        return true;
+      }
+      acknowledge();
+    }catch{respond('player-error');}
   });
   if(window===window.top){
     let pending=false,documentKey=crypto.randomUUID();

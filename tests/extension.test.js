@@ -8,13 +8,17 @@ const boosty='https://boosty.to/test/posts/new';
 const origin='https://watch.example.com';
 const id='a'.repeat(32);
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture(fresh=false){
+function fixture(fresh=false,accountFetch,legacy=false,launch){
   const client='b'.repeat(32),tab={id:1,url:youtube};
-  let stored=fresh?undefined:{server:origin,client,nick:'Tester',rooms:[{id,name:'Friends',server:origin}],active:id,tab:1,attachedUrl:youtube,binding:'initial-binding'};
+  let stored=fresh?undefined:{server:origin,client,guest:!legacy,nick:'Tester',rooms:[{id,name:'Friends',server:origin}],active:id,tab:1,attachedUrl:youtube,binding:'initial-binding'};
   let server={id,name:'Friends',version:1,video:{url:youtube,position:0,paused:true,rate:1,at:0,player:'0'},now:0,count:1,members:[]};
   let messageListener,updateListener,removeListener,replaceListener,poll;const nav=[],requests=[],badges=[],requestStates=[];
   const chrome={storage:{local:{get:async()=>({config:structuredClone(stored)}),set:async({config})=>{stored=structuredClone(config);}}},runtime:{onMessage:{addListener:fn=>messageListener=fn}},tabs:{get:async()=>({...tab}),update:async(id,{url})=>{tab.url=url;nav.push(url);updateListener(id,{url});},sendMessage:async()=>{},onUpdated:{addListener:fn=>updateListener=fn},onRemoved:{addListener:fn=>removeListener=fn},onReplaced:{addListener:fn=>replaceListener=fn}},action:{setBadgeText:async()=>{},setBadgeBackgroundColor:async v=>{badges.push(v);},setTitle:async()=>{}}};
+  chrome.runtime.getURL=file=>'chrome-extension://test/'+file;
+  chrome.identity={getRedirectURL:()=>'https://test.chromiumapp.org/',launchWebAuthFlow:launch|| (async()=>'https://test.chromiumapp.org/#'+'f'.repeat(64))};
   const fetch=async(path,options)=>{
+    if(path==='https://watch.endls.ru/api/account')return accountFetch(options);
+    assert.equal(options.headers.Authorization,undefined);
     requests.push(path);requestStates.push({tab:stored?.tab,action:options.body?JSON.parse(options.body).action:null});let conflict=false;
     if(options.method==='POST'){
       const action=JSON.parse(options.body);
@@ -67,4 +71,65 @@ test('leaving retains saved room; forgetting removes only local membership',asyn
 });
 test('rename changes saved room while retaining stable identifier',async()=>{
   const f=fixture();const result=await f.send({type:'rename',name:'New name'});assert.equal(result.ok,true);assert.equal(result.config.rooms[0].name,'New name');assert.equal(result.config.active,id);
+});
+
+test('endls imports guest rooms, restores a clean install and isolates logout',async()=>{
+  const rooms=[],sender={url:'chrome-extension://test/popup.html'};
+  const api=async options=>{
+    assert.equal(options.headers.Authorization,'Bearer '+'f'.repeat(64));
+    const input=JSON.parse(options.body);
+    for(const {action,id,server,name} of input.changes||[]){
+      if(action==='add')rooms.push({id,server,name});
+      if(action==='remove')rooms.splice(rooms.findIndex(item=>item.id===id),1);
+    }
+    return {ok:true,status:200,json:async()=>({label:'tester',user:'subject',rooms:structuredClone(rooms)})};
+  };
+  const old=fixture(false,api),fresh=fixture(true,api);
+  assert.equal((await old.send({type:'login'},{tab:{id:4}})).ok,false);
+  await old.send({type:'login'},sender);await settle();
+  assert.equal(rooms.length,1);
+  await fresh.send({type:'login'},sender);await settle();
+  const status=await fresh.send({type:'status'});
+  assert.equal(status.config.account,'tester');
+  assert.equal(status.config.rooms[0].id,id);
+  assert.ok(!JSON.stringify(status).includes('f'.repeat(64)));
+  await old.send({type:'logout'},sender);
+  assert.equal((await old.send({type:'status'})).config.rooms.length,0);
+  assert.equal(rooms.length,1);
+  assert.equal(status.config.nick,'tester');
+  assert.equal((await fresh.send({type:'nick',nick:'second'})).ok,false);
+  await fresh.send({type:'join',id});
+  await fresh.send({type:'forget'});await settle();
+  assert.equal(rooms.length,0);
+});
+test('legacy nick is suggested without joining until a choice is made',async()=>{
+  const f=fixture(false,null,true);
+  const {config}=await f.send({type:'status'});
+  assert.equal(config.nick,'');assert.equal(config.previousNick,'Tester');
+  assert.equal(config.rooms.length,1);
+  f.change(origin+'/room/'+id);await settle();assert.equal(f.requests.length,0);
+  assert.equal((await f.send({type:'nick',nick:'Tester'})).config.guest,true);
+});
+
+test('cancel keeps current account, switching replaces rooms without importing them',async()=>{
+  const sender={url:'chrome-extension://test/popup.html'};
+  let step=0;
+  const launch=async()=>{
+    if(++step===2)throw Error('cancelled');
+    return 'https://test.chromiumapp.org/#'+(step===1?'a':'b').repeat(64);
+  };
+  const writes=[];
+  const f=fixture(true,async options=>{
+    const user=options.headers.Authorization.slice(-1);
+    const input=JSON.parse(options.body);
+    if(input.changes?.length)writes.push(input);
+    return {ok:true,status:200,json:async()=>({user,label:user,rooms:[{id:user.repeat(32),name:user,server:origin}]})};
+  },false,launch);
+  for(const name of ['a','a','b']){
+    await f.send({type:'login'},sender);await settle();
+    const {config}=await f.send({type:'status'});
+    assert.equal(config.account,name);assert.equal(config.nick,name);
+    assert.equal(config.rooms.length,1);assert.equal(config.rooms[0].name,name);
+  }
+  assert.equal(writes.length,0);
 });

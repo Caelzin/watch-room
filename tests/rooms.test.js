@@ -22,7 +22,7 @@ test('persistent room, three peers, synchronized play/pause and cross-site chang
     const unchanged=await api(a,{version:state.version,action:'navigate',url:state.video.url});assert.equal(unchanged.version,state.version);assert.equal(unchanged.video.player,'youtube:0');assert.equal(unchanged.video.position,30);
     const media=await api(a,{action:'metadata',url:state.video.url,title:'A video',thumbnail:'https://i.ytimg.com/vi/abc/hqdefault.jpg'});assert.equal(media.video.title,'A video');assert.equal(media.version,state.version);
     await delay(50);let other=await api(b);assert.equal(other.video.position,30);assert.equal(other.video.paused,false);assert.equal(other.count,2);assert.ok(other.now>=other.video.at);
-    const roster=await api(c);assert.equal(roster.count,3);assert.equal(roster.members.length,3);assert.ok(roster.members.every(member=>member.online));
+    const roster=await api(c);assert.equal(roster.count,3);assert.ok(roster.members.every(member=>member.guest));assert.equal(roster.members.length,3);assert.ok(roster.members.every(member=>member.online));
     state=await api(b,{version:other.version,action:'playback',url:other.video.url,player:'youtube:0',position:40,paused:true,rate:1,event:'pause'});
     const paused=await api(a);assert.equal(paused.video.paused,true);assert.equal(paused.lastAction.nick,'Bob');assert.equal(paused.lastAction.type,'pause');assert.equal(paused.video.title,'A video');
     assert.equal((await api(c,{version:0,action:'navigate',url:'https://boosty.to/test/posts/demo'})).status,409);
