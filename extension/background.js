@@ -2,7 +2,8 @@ let config, state, chain=Promise.resolve(), disconnected=false, polling=false, p
 const recentTabs=new Map();
 const pendingNavigation=new Map();
 const candidates=new Map();
-let chosenFrame=null;
+const snapshotTimes=new WeakMap();
+let chosenFrame=null, playbackSample;
 let lastProbe=0,lastProbeReply=0,lastApplyReply=0,lastPhase='',lastInject=0,repairCount=0,nextRepair=0;
 const trace=[];
 function note(event,detail=''){const last=trace.at(-1);if(last?.event===event&&last.detail===detail)return;trace.push({time:new Date().toISOString(),event,detail});if(trace.length>35)trace.shift();}
@@ -49,10 +50,14 @@ async function request(server,path,data){
   const headers=data?{'Content-Type':'application/json'}:{};
   const authenticated=server===accountOrigin&&config.account;
   if(authenticated)headers.Authorization='Bearer '+config.account.token;
+  const sentAt=Date.now();
   const response=await fetch(server+path,{method:data?'POST':'GET',headers,redirect:authenticated?'error':'follow',body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(6000)});
+  const receivedAt=Date.now();
   if(authenticated&&response.status===401){config.account.expired=true;await persist();}
   const result=await response.json();if(!response.ok&&response.status!==409)throw Error(result.error||'Ошибка сервера');
-  return {...result,conflict:response.status===409};
+  const snapshot={...result,conflict:response.status===409};
+  snapshotTimes.set(snapshot,(sentAt+receivedAt)/2);
+  return snapshot;
 }
 function badge(tab,color='gray'){
   if(!chrome.action||tab==null)return;
@@ -62,7 +67,7 @@ function badge(tab,color='gray'){
   chrome.action.setTitle({tabId:tab,title:{gray:'Watch Room — нет синхронизации',green:'Watch Room — синхронизация',red:'Watch Room — связь потеряна'}[color]}).catch(()=>{});
 }
 function connection(){return disconnected?'red':config.tab==null?'gray':Date.now()-playerSeenAt<5000?'green':state?.video&&Date.now()-attachedAt>12000?'red':'gray';}
-function resetPlayer(){candidates.clear();chosenFrame=null;attachedAt=Date.now();playerSeenAt=0;lastProbe=0;lastProbeReply=0;lastApplyReply=0;lastPhase='';}
+function resetPlayer(){candidates.clear();chosenFrame=null;playbackSample=null;attachedAt=Date.now();playerSeenAt=0;lastProbe=0;lastProbeReply=0;lastApplyReply=0;lastPhase='';}
 async function ensureScripts(tab){
   if(!chrome.scripting?.executeScript||tab==null)return;
   lastInject=Date.now();
@@ -114,8 +119,13 @@ async function apply(){
   const player=exact||available.find(candidate=>candidate.frame===chosenFrame&&candidate.score>=strongest.score/2)||strongest;
   if(player){
     if(chosenFrame!==null&&chosenFrame!==player.frame)sendTab(tab.id,{type:'unselect'},{frameId:chosenFrame}).catch(()=>{});
+    const version=state.version, snapshotAt=snapshotTimes.get(state);
     chosenFrame=player.frame;sendTab(tab.id,{type:'apply',...message,localPlayer:player.player},{frameId:player.frame}).then(response=>{if(!response)return;queue(async()=>{
       if(!valid()||response.binding!==message.binding||chosenFrame!==player.frame)return;lastApplyReply=Date.now();lastPhase=response.phase||'';note('apply',lastPhase);
+      if(version===state.version&&Number.isFinite(response.measuredAt)&&response.measuredAt>(playbackSample?.at??0)){
+        const elapsed=message.video.paused?0:Math.max(0,response.measuredAt-snapshotAt)/1000*message.video.rate;
+        playbackSample={room:message.room,binding:message.binding,version,at:response.measuredAt,offset:response.position-message.position-elapsed};
+      }
       if(response.synced){playerSeenAt=Date.now();badge(tab.id,connection());}
     }).catch(()=>{});}).catch(()=>{if(valid())note('apply-unreachable');});
   }
@@ -137,7 +147,14 @@ async function refresh(action,updateTab=true){
         state=await request(server,roomPath(),{...action,version:state.version});
         if(!state.conflict||action.automatic||(['playback','metadata'].includes(action.action)&&state.video?.url!==action.url))break;
       }
-    }else state=await request(server,roomPath());
+    }else{
+      let path=roomPath();
+      const sample=playbackSample;
+      playbackSample=null;
+      const age=sample?Date.now()-sample.at:0;
+      if(sample?.room===config.active&&sample.binding===config.binding&&age>=0&&age<2500)path+=`&sampleVersion=${sample.version}&offset=${sample.offset}&sampleAge=${age}`;
+      state=await request(server,path);
+    }
     disconnected=false;
     const room=activeRoom();if(room&&room.name!==state.name){room.name=state.name;recordRoom('rename',room);await persist();}
     if(updateTab)await apply();

@@ -10,6 +10,7 @@ const accounts=createAccounts(data);
 const rooms = new Map();
 const validId = /^[a-f0-9]{32}$/;
 const clients = new Map();
+const playbackSamples = new WeakMap();
 const send = (res, status, body) => {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Content-Type','Access-Control-Allow-Methods':'GET,POST,OPTIONS'});
   res.end(JSON.stringify(body));
@@ -69,6 +70,29 @@ async function body(req) {
   }
   return JSON.parse(result || '{}');
 }
+function playbackOffsets(room, peers, client, query, now) {
+  let samples=playbackSamples.get(room.video);
+  if(!samples)playbackSamples.set(room.video,samples=new Map());
+  const offset=Number(query?.get('offset')??NaN);
+  const age=Number(query?.get('sampleAge')??NaN);
+  if(peers.has(client)&&query?.get('sampleVersion')===String(room.version)&&Number.isFinite(offset)&&age>=0&&age<2500){
+    const history=samples.get(client)||[];
+    const at=now-age;
+    if(at>=(history.at(-1)?.at??0)+200)history.push({offset,at});
+    samples.set(client,history);
+  }
+  const averages=new Map();
+  for(const [id,history] of samples){
+    const recent=history.filter(sample=>sample.at>now-5000);
+    if(!peers.has(id)||!recent.some(sample=>sample.at>now-2500)){
+      samples.delete(id);
+      continue;
+    }
+    samples.set(id,recent);
+    averages.set(id,recent.reduce((sum,sample)=>sum+sample.offset,0)/recent.length);
+  }
+  return averages;
+}
 export const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -100,7 +124,16 @@ export const server = http.createServer(async (req, res) => {
     if (req.headers.authorization && !login) return send(res,401,{error:'Сеанс истёк'});
     const nick = login || url.searchParams.get('nick')?.trim() || 'Участник';
     const peers = active(room, client, nick, now, !login, input.action === 'leave');
-    const snapshot = () => ({...room,members:room.members.map(member=>({...member,online:peers.has(member.id)})),count:peers.size,now});
+    const snapshot = () => {
+      const offsets=room.video?.player?playbackOffsets(room,peers,client,req.method==='GET'?url.searchParams:null,now):new Map();
+      const own=offsets.get(client);
+      const members=room.members.map(member=>{
+        const offset=offsets.get(member.id);
+        const drift=member.id!==client&&own!==undefined&&offset!==undefined?Math.round((offset-own)*10)/10:undefined;
+        return {...member,online:peers.has(member.id),drift};
+      });
+      return {...room,members,count:peers.size,now};
+    };
     if (req.method === 'POST') {
       const canonical = playbackUrl(input.url);
       if (!client || !validId.test(client)) return send(res, 400, {error:'Invalid client'});

@@ -17,4 +17,9 @@ test('actor notice is rendered once and initialization is not a user seek',()=>{
   assert.equal(messages.filter(message=>message.type==='playback').length,1);assert.equal(messages.find(message=>message.type==='playback').playback.event,'init');
   now+=2100;listener(message);assert.equal(messages.filter(message=>message.type==='playback').length,2);
   listener({...message,binding:'second'});assert.equal(messages.filter(message=>message.type==='playback').length,3);
+  let measurement;
+  listener({...message,binding:'second',video:{player:':0',paused:true,rate:1},position:20},null,result=>{measurement=result;});
+  assert.equal(measurement.position,12);
+  assert.equal(measurement.measuredAt,now);
+  assert.equal(video.currentTime,20);
 });

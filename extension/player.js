@@ -71,7 +71,8 @@
     if(message.type==='detach'){active=false;bound=false;selected=null;lastInit=0;binding='';notice?.remove();markTab(null);return;}
     if(message.type==='unselect'){bound=false;return;}
     if(message.type!=='probe'&&message.type!=='apply')return;
-    const respond=(phase,synced=false,candidate)=>reply?.({binding:message.binding,phase,synced,candidate});
+    let position,measuredAt;
+    const respond=(phase,synced=false,candidate)=>reply?.({binding:message.binding,phase,synced,candidate,position,measuredAt});
     if(mediaUrl!==message.video.url||roomId!==message.room||binding!==message.binding){mediaUrl=message.video.url;roomId=message.room;binding=message.binding;mediaSince=Date.now();lastInit=0;lastReady=0;applyingUntil=0;bound=false;selected=null;metaSignature='';}
     if(message.type==='probe'){
       if(message.skipTop&&window===window.top)return;
@@ -87,6 +88,7 @@
     if(ad()){respond('ad');return;}
     const video=localPlayer(message.localPlayer||message.video.player);if(!video){respond('waiting-video');return;}
     selected=video;
+    if(Number.isFinite(video.currentTime)){position=video.currentTime;measuredAt=Date.now();}
     if(!message.video.player){
       if(message.source){if(Date.now()-lastInit>=2000&&send(video,'init'))lastInit=Date.now();respond('initializing');return;}
       // If the original publisher disappeared, recover the player binding without changing the room's timing.

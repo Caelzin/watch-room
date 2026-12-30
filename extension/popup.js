@@ -53,8 +53,27 @@ function render(){
     preview(state?.video);
     // Always permit a fresh server request even while the worker has no cached video.
     $('follow').disabled=false;
-    const members=state?.members||[];const signature=JSON.stringify(members);
-    if(signature!==memberSignature){memberSignature=signature;$('members').replaceChildren();for(const member of members){const element=document.createElement('div');element.className='member';const dot=document.createElement('span');dot.className=`dot${member.online?' online':''}`;dot.title=member.online?'В сети':'Не в сети';const label=document.createElement('span');label.textContent=member.nick+(member.id===config.client?' (ты)':'');element.append(dot,label);if(member.guest!==false){const tag=document.createElement('small');tag.textContent='Гость';element.append(tag);}$('members').append(element);}}
+    const members=state?.members||[], showDrift=!disconnected&&config.tab!=null;
+    const signature=JSON.stringify([showDrift,members]);
+    if(signature!==memberSignature){
+      memberSignature=signature;
+      $('members').replaceChildren();
+      for(const member of members){
+        const element=document.createElement('div');element.className='member';
+        const dot=document.createElement('span');dot.className=`dot${member.online?' online':''}`;dot.title=member.online?'В сети':'Не в сети';
+        const label=document.createElement('span');label.textContent=member.nick+(member.id===config.client?' (ты)':'');
+        element.append(dot,label);
+        if(showDrift&&Number.isFinite(member.drift)){
+          const drift=document.createElement('small');drift.className='drift';
+          const sign=member.drift<0?'−':member.drift>0?'+':'';
+          drift.textContent=`${sign}${Math.abs(member.drift).toLocaleString('ru-RU',{maximumFractionDigits:1})} с`;
+          drift.title=member.drift<0?'Отстаёт от вас':member.drift>0?'Опережает вас':'Синхронно с вами';
+          element.append(drift);
+        }
+        if(member.guest!==false){const tag=document.createElement('small');tag.textContent='Гость';element.append(tag);}
+        $('members').append(element);
+      }
+    }
   }else if(editing)edit(false);
   const saved=config.rooms.filter(item=>item.id!==config.active);const signature=JSON.stringify(saved);
   if(signature!==roomSignature){roomSignature=signature;$('rooms').replaceChildren();if(saved.length){const title=document.createElement('h2');title.textContent='Сохранённые комнаты';$('rooms').append(title);}for(const item of saved){const button=document.createElement('button');button.className='secondary';button.textContent=item.name;button.onclick=()=>run(()=>join(item.id));$('rooms').append(button);}}
